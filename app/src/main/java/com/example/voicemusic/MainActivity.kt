@@ -29,11 +29,11 @@ class MainActivity : AppCompatActivity() {
             text = "Старт"
             setOnClickListener {
                 if (running) {
-                    stopService(Intent(this, VoiceService::class.java))
+                    stopService(Intent(this@MainActivity, VoiceService::class.java))
                     running = false
                     btn.text = "Старт"
                 } else {
-                    startService(Intent(this, VoiceService::class.java))
+                    startService(Intent(this@MainActivity, VoiceService::class.java))
                     running = true
                     btn.text = "Стоп"
                 }
