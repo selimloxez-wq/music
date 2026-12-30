@@ -3,7 +3,6 @@ package com.example.voicemusic
 
 import android.app.Notification
 import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -30,23 +29,20 @@ class VoiceService : Service() {
     private var sessionActive = false
     private var restartScheduled = false
 
-    private var lastCommand = ""
-    private var lastCommandTime = 0L
+    private var lastActionTime = 0L
 
     companion object {
         const val CHANNEL_ID = "voice_control_channel"
         const val NOTIFICATION_ID = 101
 
-        private const val RESTART_DELAY = 1000L
-        private const val COMMAND_COOLDOWN = 3000L
+        private const val RESTART_DELAY = 1200L
+        private const val ACTION_COOLDOWN = 7000L
     }
 
     override fun onCreate() {
         super.onCreate()
 
-        audioManager =
-            getSystemService(AUDIO_SERVICE) as AudioManager
-
+        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
     }
 
@@ -78,7 +74,7 @@ class VoiceService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "VoiceControl AI",
@@ -145,9 +141,7 @@ class VoiceService : Service() {
 
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
-                override fun onEndOfSpeech() {
-                    sessionActive = false
-                }
+                override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
                     sessionActive = false
@@ -208,17 +202,14 @@ class VoiceService : Service() {
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE,
                 "ru-RU"
             )
-
             putExtra(
                 RecognizerIntent.EXTRA_MAX_RESULTS,
                 1
             )
-
             putExtra(
                 RecognizerIntent.EXTRA_PARTIAL_RESULTS,
                 false
@@ -240,61 +231,48 @@ class VoiceService : Service() {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        val now = System.currentTimeMillis()
-
-        if (now - lastCommandTime < COMMAND_COOLDOWN) {
-            return
-        }
-
-        if (command == lastCommand) {
-            return
-        }
+        val words = command.split(" ").toSet()
 
         val action = when {
-            listOf(
-                "останови", "остановить", "стоп",
-                "пауза", "поставь на паузу",
-                "durdur", "duraklat"
-            ).any { command.contains(it) } -> "PAUSE"
+            words.any {
+                it in setOf("стоп", "останови", "остановить", "пауза", "durdur", "duraklat")
+            } -> "PAUSE"
 
-            listOf(
-                "продолжи", "продолжить",
-                "возобнови", "играй",
-                "запусти", "воспроизводи",
-                "devam", "oynat"
-            ).any { command.contains(it) } -> "PLAY"
+            words.any {
+                it in setOf("продолжи", "продолжить", "возобнови", "играй", "запусти", "devam", "oynat")
+            } -> "PLAY"
 
-            listOf("громче", "увеличь громкость").any {
-                command.contains(it)
+            words.any {
+                it in setOf("громче", "увеличь")
             } -> "VOLUME_UP"
 
-            listOf("тише", "уменьши громкость").any {
-                command.contains(it)
+            words.any {
+                it in setOf("тише", "уменьши")
             } -> "VOLUME_DOWN"
 
-            listOf("следующий", "дальше").any {
-                command.contains(it)
+            words.any {
+                it in setOf("следующий", "дальше")
             } -> "NEXT"
 
-            listOf("предыдущий", "назад").any {
-                command.contains(it)
+            words.any {
+                it in setOf("предыдущий", "назад")
             } -> "PREVIOUS"
 
             else -> null
+        } ?: return
+
+        val now = System.currentTimeMillis()
+
+        if (now - lastActionTime < ACTION_COOLDOWN) {
+            return
         }
 
-        if (action == null) return
-
-        lastCommand = command
-        lastCommandTime = now
+        lastActionTime = now
 
         when (action) {
             "PLAY" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-
             "PAUSE" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-
             "NEXT" -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-
             "PREVIOUS" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
 
             "VOLUME_UP" -> audioManager.adjustStreamVolume(
