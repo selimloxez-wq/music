@@ -21,13 +21,14 @@ import java.util.Locale
 
 class VoiceService : Service() {
 
-    private var recognizer: SpeechRecognizer? = null
     private lateinit var audioManager: AudioManager
-
-    private var listening = false
-    private var restarting = false
+    private var recognizer: SpeechRecognizer? = null
 
     private val handler = Handler(Looper.getMainLooper())
+
+    private var listening = false
+    private var sessionActive = false
+    private var restartScheduled = false
 
     private var lastCommand = ""
     private var lastCommandTime = 0L
@@ -35,64 +36,18 @@ class VoiceService : Service() {
     companion object {
         const val CHANNEL_ID = "voice_control_channel"
         const val NOTIFICATION_ID = 101
-        private const val RESTART_DELAY = 1200L
-        private const val DUPLICATE_DELAY = 1800L
+
+        private const val RESTART_DELAY = 1000L
+        private const val COMMAND_COOLDOWN = 3000L
     }
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+
+        audioManager =
+            getSystemService(AUDIO_SERVICE) as AudioManager
+
         createNotificationChannel()
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "VoiceControl AI",
-                NotificationManager.IMPORTANCE_LOW
-            )
-
-            channel.description = "Фоновое голосовое управление музыкой"
-
-            val manager =
-                getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-
-            manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(): Notification {
-        return if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("VoiceControl AI")
-                .setContentText("Слушаю голосовые команды")
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setOngoing(true)
-                .build()
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-                .setContentTitle("VoiceControl AI")
-                .setContentText("Слушаю голосовые команды")
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setOngoing(true)
-                .build()
-        }
-    }
-
-    private fun startForegroundNotification() {
-        val notification = buildNotification()
-
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
     }
 
     override fun onStartCommand(
@@ -116,10 +71,60 @@ class VoiceService : Service() {
         if (!listening) {
             listening = true
             createRecognizer()
-            startListening()
+            scheduleListening()
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "VoiceControl AI",
+                NotificationManager.IMPORTANCE_LOW
+            )
+
+            channel.description = "Голосовое управление музыкой"
+
+            val manager =
+                getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        return if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("VoiceControl AI")
+                .setContentText("Ожидание голосовой команды")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("VoiceControl AI")
+                .setContentText("Ожидание голосовой команды")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .build()
+        }
+    }
+
+    private fun startForegroundNotification() {
+        val notification = buildNotification()
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun createRecognizer() {
@@ -130,7 +135,9 @@ class VoiceService : Service() {
         recognizer?.setRecognitionListener(
             object : RecognitionListener {
 
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    sessionActive = true
+                }
 
                 override fun onBeginningOfSpeech() {}
 
@@ -138,17 +145,23 @@ class VoiceService : Service() {
 
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() {
+                    sessionActive = false
+                }
 
                 override fun onError(error: Int) {
-                    scheduleRestart()
+                    sessionActive = false
+                    scheduleListening()
                 }
 
                 override fun onResults(results: Bundle?) {
-                    val command = results
-                        ?.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION
-                        )
+                    sessionActive = false
+
+                    val phrases = results?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION
+                    )
+
+                    val command = phrases
                         ?.firstOrNull()
                         ?.lowercase(Locale.ROOT)
                         ?.trim()
@@ -158,52 +171,70 @@ class VoiceService : Service() {
                         handleCommand(command)
                     }
 
-                    scheduleRestart()
+                    scheduleListening()
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {}
 
-                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onEvent(
+                    eventType: Int,
+                    params: Bundle?
+                ) {}
             }
         )
     }
 
-    private fun startListening() {
-        if (!listening || restarting) return
+    private fun scheduleListening() {
+        if (!listening || restartScheduled) return
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-        }
-
-        try {
-            recognizer?.startListening(intent)
-        } catch (e: Exception) {
-            scheduleRestart()
-        }
-    }
-
-    private fun scheduleRestart() {
-        if (!listening || restarting) return
-
-        restarting = true
+        restartScheduled = true
 
         handler.postDelayed({
-            restarting = false
+            restartScheduled = false
 
-            if (listening) {
+            if (listening && !sessionActive) {
                 startListening()
             }
         }, RESTART_DELAY)
     }
 
-    private fun handleCommand(rawCommand: String) {
-        val command = rawCommand
+    private fun startListening() {
+        if (!listening || sessionActive) return
+
+        val intent = Intent(
+            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+        ).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                "ru-RU"
+            )
+
+            putExtra(
+                RecognizerIntent.EXTRA_MAX_RESULTS,
+                1
+            )
+
+            putExtra(
+                RecognizerIntent.EXTRA_PARTIAL_RESULTS,
+                false
+            )
+        }
+
+        try {
+            recognizer?.startListening(intent)
+        } catch (e: Exception) {
+            sessionActive = false
+            scheduleListening()
+        }
+    }
+
+    private fun handleCommand(raw: String) {
+        val command = raw
             .lowercase(Locale.ROOT)
             .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .replace(Regex("\\s+"), " ")
@@ -211,77 +242,73 @@ class VoiceService : Service() {
 
         val now = System.currentTimeMillis()
 
-        if (command == lastCommand &&
-            now - lastCommandTime < DUPLICATE_DELAY
-        ) {
+        if (now - lastCommandTime < COMMAND_COOLDOWN) {
             return
         }
+
+        if (command == lastCommand) {
+            return
+        }
+
+        val action = when {
+            listOf(
+                "останови", "остановить", "стоп",
+                "пауза", "поставь на паузу",
+                "durdur", "duraklat"
+            ).any { command.contains(it) } -> "PAUSE"
+
+            listOf(
+                "продолжи", "продолжить",
+                "возобнови", "играй",
+                "запусти", "воспроизводи",
+                "devam", "oynat"
+            ).any { command.contains(it) } -> "PLAY"
+
+            listOf("громче", "увеличь громкость").any {
+                command.contains(it)
+            } -> "VOLUME_UP"
+
+            listOf("тише", "уменьши громкость").any {
+                command.contains(it)
+            } -> "VOLUME_DOWN"
+
+            listOf("следующий", "дальше").any {
+                command.contains(it)
+            } -> "NEXT"
+
+            listOf("предыдущий", "назад").any {
+                command.contains(it)
+            } -> "PREVIOUS"
+
+            else -> null
+        }
+
+        if (action == null) return
 
         lastCommand = command
         lastCommandTime = now
 
-        when {
-            containsAny(
-                command,
-                "останови", "остановить", "стоп",
-                "пауза", "поставь на паузу",
-                "durdur", "duraklat"
-            ) -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            }
+        when (action) {
+            "PLAY" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
 
-            containsAny(
-                command,
-                "продолжи", "продолжить",
-                "возобнови", "играй", "запусти",
-                "воспроизводи", "devam", "oynat"
-            ) -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            }
+            "PAUSE" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
 
-            containsAny(command, "громче", "увеличь громкость", "ses aç") -> {
-                audioManager.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_RAISE,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }
+            "NEXT" -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
 
-            containsAny(command, "тише", "уменьши громкость", "ses kıs") -> {
-                audioManager.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_LOWER,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }
+            "PREVIOUS" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
 
-            containsAny(
-                command,
-                "следующий", "следующий трек",
-                "дальше", "sonraki"
-            ) -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            }
+            "VOLUME_UP" -> audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_RAISE,
+                AudioManager.FLAG_SHOW_UI
+            )
 
-            containsAny(
-                command,
-                "предыдущий", "предыдущий трек",
-                "назад", "önceki"
-            ) -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            }
-
-            containsAny(command, "выключи", "отключи", "kapat") -> {
-                stopSelf()
-            }
+            "VOLUME_DOWN" -> audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_LOWER,
+                AudioManager.FLAG_SHOW_UI
+            )
         }
-    }
-
-    private fun containsAny(
-        command: String,
-        vararg phrases: String
-    ): Boolean {
-        return phrases.any { command.contains(it) }
     }
 
     private fun mediaKey(code: Int) {
@@ -296,7 +323,8 @@ class VoiceService : Service() {
 
     override fun onDestroy() {
         listening = false
-        restarting = false
+        sessionActive = false
+        restartScheduled = false
 
         handler.removeCallbacksAndMessages(null)
 
