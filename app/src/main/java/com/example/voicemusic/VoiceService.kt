@@ -17,6 +17,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.KeyEvent
+import java.util.Locale
 
 class VoiceService : Service() {
 
@@ -28,54 +29,48 @@ class VoiceService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    private var lastCommand = ""
+    private var lastCommandTime = 0L
+
     companion object {
         const val CHANNEL_ID = "voice_control_channel"
         const val NOTIFICATION_ID = 101
+        private const val RESTART_DELAY = 1200L
+        private const val DUPLICATE_DELAY = 1800L
     }
 
     override fun onCreate() {
         super.onCreate()
-
-        audioManager =
-            getSystemService(AUDIO_SERVICE) as AudioManager
-
+        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
     }
 
     private fun createNotificationChannel() {
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "VoiceControl AI",
                 NotificationManager.IMPORTANCE_LOW
             )
 
-            channel.description =
-                "Фоновое голосовое управление музыкой"
+            channel.description = "Фоновое голосовое управление музыкой"
 
             val manager =
-                getSystemService(NOTIFICATION_SERVICE)
-                    as NotificationManager
+                getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
             manager.createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(): Notification {
-
         return if (Build.VERSION.SDK_INT >= 26) {
-
             Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("VoiceControl AI")
                 .setContentText("Слушаю голосовые команды")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setOngoing(true)
                 .build()
-
         } else {
-
             @Suppress("DEPRECATION")
             Notification.Builder(this)
                 .setContentTitle("VoiceControl AI")
@@ -86,32 +81,17 @@ class VoiceService : Service() {
         }
     }
 
-    private fun startForegroundServiceNotification() {
-
+    private fun startForegroundNotification() {
         val notification = buildNotification()
 
-        if (Build.VERSION.SDK_INT >= 34) {
-
+        if (Build.VERSION.SDK_INT >= 29) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             )
-
-        } else if (Build.VERSION.SDK_INT >= 29) {
-
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-
         } else {
-
-            startForeground(
-                NOTIFICATION_ID,
-                notification
-            )
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
 
@@ -122,7 +102,7 @@ class VoiceService : Service() {
     ): Int {
 
         try {
-            startForegroundServiceNotification()
+            startForegroundNotification()
         } catch (e: Exception) {
             stopSelf()
             return START_NOT_STICKY
@@ -143,9 +123,9 @@ class VoiceService : Service() {
     }
 
     private fun createRecognizer() {
+        recognizer?.destroy()
 
-        recognizer =
-            SpeechRecognizer.createSpeechRecognizer(this)
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this)
 
         recognizer?.setRecognitionListener(
             object : RecognitionListener {
@@ -165,53 +145,40 @@ class VoiceService : Service() {
                 }
 
                 override fun onResults(results: Bundle?) {
-
                     val command = results
                         ?.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION
                         )
                         ?.firstOrNull()
-                        ?.lowercase()
+                        ?.lowercase(Locale.ROOT)
+                        ?.trim()
                         ?: ""
 
-                    handleCommand(command)
+                    if (command.isNotBlank()) {
+                        handleCommand(command)
+                    }
+
                     scheduleRestart()
                 }
 
-                override fun onPartialResults(
-                    partialResults: Bundle?
-                ) {}
+                override fun onPartialResults(partialResults: Bundle?) {}
 
-                override fun onEvent(
-                    eventType: Int,
-                    params: Bundle?
-                ) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
             }
         )
     }
 
     private fun startListening() {
-
         if (!listening || restarting) return
 
-        val intent = Intent(
-            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
-        ).apply {
-
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE,
-                "ru-RU"
-            )
-
-            putExtra(
-                RecognizerIntent.EXTRA_PARTIAL_RESULTS,
-                false
-            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
 
         try {
@@ -222,47 +189,57 @@ class VoiceService : Service() {
     }
 
     private fun scheduleRestart() {
-
         if (!listening || restarting) return
 
         restarting = true
 
         handler.postDelayed({
-
             restarting = false
 
             if (listening) {
                 startListening()
             }
-
-        }, 800)
+        }, RESTART_DELAY)
     }
 
-    private fun handleCommand(command: String) {
+    private fun handleCommand(rawCommand: String) {
+        val command = rawCommand
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val now = System.currentTimeMillis()
+
+        if (command == lastCommand &&
+            now - lastCommandTime < DUPLICATE_DELAY
+        ) {
+            return
+        }
+
+        lastCommand = command
+        lastCommandTime = now
 
         when {
-
-            command.contains("стоп") ||
-            command.contains("останови") ||
-            command.contains("пауза") ||
-            command.contains("dur") ||
-            command.contains("durdur") -> {
-
+            containsAny(
+                command,
+                "останови", "остановить", "стоп",
+                "пауза", "поставь на паузу",
+                "durdur", "duraklat"
+            ) -> {
                 mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
             }
 
-            command.contains("продолжи") ||
-            command.contains("играй") ||
-            command.contains("запусти") ||
-            command.contains("devam") ||
-            command.contains("oynat") -> {
-
+            containsAny(
+                command,
+                "продолжи", "продолжить",
+                "возобнови", "играй", "запусти",
+                "воспроизводи", "devam", "oynat"
+            ) -> {
                 mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
             }
 
-            command.contains("громче") ||
-            command.contains("ses aç") -> {
-
+            containsAny(command, "громче", "увеличь громкость", "ses aç") -> {
                 audioManager.adjustStreamVolume(
                     AudioManager.STREAM_MUSIC,
                     AudioManager.ADJUST_RAISE,
@@ -270,9 +247,7 @@ class VoiceService : Service() {
                 )
             }
 
-            command.contains("тише") ||
-            command.contains("ses kıs") -> {
-
+            containsAny(command, "тише", "уменьши громкость", "ses kıs") -> {
                 audioManager.adjustStreamVolume(
                     AudioManager.STREAM_MUSIC,
                     AudioManager.ADJUST_LOWER,
@@ -280,30 +255,36 @@ class VoiceService : Service() {
                 )
             }
 
-            command.contains("следующий") ||
-            command.contains("дальше") ||
-            command.contains("sonraki") -> {
-
+            containsAny(
+                command,
+                "следующий", "следующий трек",
+                "дальше", "sonraki"
+            ) -> {
                 mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             }
 
-            command.contains("предыдущий") ||
-            command.contains("назад") ||
-            command.contains("önceki") -> {
-
+            containsAny(
+                command,
+                "предыдущий", "предыдущий трек",
+                "назад", "önceki"
+            ) -> {
                 mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             }
 
-            command.contains("выключи") ||
-            command.contains("kapat") -> {
-
+            containsAny(command, "выключи", "отключи", "kapat") -> {
                 stopSelf()
             }
         }
     }
 
-    private fun mediaKey(code: Int) {
+    private fun containsAny(
+        command: String,
+        vararg phrases: String
+    ): Boolean {
+        return phrases.any { command.contains(it) }
+    }
 
+    private fun mediaKey(code: Int) {
         audioManager.dispatchMediaKeyEvent(
             KeyEvent(KeyEvent.ACTION_DOWN, code)
         )
@@ -314,7 +295,6 @@ class VoiceService : Service() {
     }
 
     override fun onDestroy() {
-
         listening = false
         restarting = false
 
@@ -334,7 +314,5 @@ class VoiceService : Service() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 }
