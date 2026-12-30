@@ -1,3 +1,4 @@
+
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
@@ -8,25 +9,15 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.system.voicemusic"
+        applicationId "com.example.voicemusic"
         minSdk 24
         targetSdk 34
         versionCode 1
         versionName "1.0"
     }
 
-    signingConfigs {
-        release {
-            storeFile file("../release.keystore")
-            storePassword "123456"
-            keyAlias "release"
-            keyPassword "123456"
-        }
-    }
-
     buildTypes {
         release {
-            signingConfig signingConfigs.release
             minifyEnabled false
         }
     }
