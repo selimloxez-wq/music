@@ -1,51 +1,25 @@
-package com.example.music
 
+package com.example.voicemusic
+
+import android.Manifest
 import android.app.Activity
-import android.os.Bundle
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.media.session.MediaSession
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.view.KeyEvent
-import android.view.Gravity
-import android.widget.*
+import android.os.Build
+import android.os.Bundle
 import android.graphics.Color
-import android.Manifest
-import android.os.Handler
-import android.os.Looper
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 
 class MainActivity : Activity() {
 
-    private lateinit var recognizer: SpeechRecognizer
-    private lateinit var audioManager: AudioManager
-
     private lateinit var status: TextView
-    private lateinit var startButton: Button
-
-    private var listening = false
-    private var restarting = false
-
-    private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
-
         createInterface()
-
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
-
-            requestPermissions(
-                arrayOf(Manifest.permission.RECORD_AUDIO), 100
-            )
-        } else {
-            initializeRecognizer()
-        }
     }
 
     private fun createInterface() {
@@ -53,250 +27,112 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(30, 30, 30, 30)
+            setPadding(35, 35, 35, 35)
             setBackgroundColor(Color.rgb(15, 18, 30))
         }
 
         val title = TextView(this).apply {
             text = "VOICE CONTROL AI"
             textSize = 27f
-            setTextColor(Color.CYAN)
             gravity = Gravity.CENTER
+            setTextColor(Color.CYAN)
         }
 
         status = TextView(this).apply {
             text = "Голосовое управление выключено"
             textSize = 16f
-            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 40, 0, 40)
+            setTextColor(Color.WHITE)
+            setPadding(0, 35, 0, 35)
         }
 
-        startButton = Button(this).apply {
+        val start = Button(this).apply {
             text = "АКТИВИРОВАТЬ"
             setOnClickListener {
-                if (!listening) {
-                    startListening()
-                } else {
-                    stopListening()
-                }
+                checkPermissionAndStart()
+            }
+        }
+
+        val stop = Button(this).apply {
+            text = "ОСТАНОВИТЬ"
+            setOnClickListener {
+                stopVoiceService()
             }
         }
 
         val commands = TextView(this).apply {
             text = """
-                ДОСТУПНЫЕ КОМАНДЫ:
+                ГОЛОСОВЫЕ КОМАНДЫ
 
-                • Стоп
-                • Продолжить
-                • Громче
-                • Тише
-                • Следующий трек
-                • Предыдущий трек
-                • Выключить
+                Стоп
+                Продолжить
+                Громче
+                Тише
+                Следующий трек
+                Предыдущий трек
+
+                Dur
+                Devam
+                Ses aç
+                Ses kıs
+                Sonraki
+                Önceki
             """.trimIndent()
 
             textSize = 16f
             setTextColor(Color.LTGRAY)
-            setPadding(0, 40, 0, 0)
+            setPadding(0, 30, 0, 0)
         }
 
         layout.addView(title)
         layout.addView(status)
-        layout.addView(startButton)
+        layout.addView(start)
+        layout.addView(stop)
         layout.addView(commands)
 
         setContentView(layout)
     }
 
-    private fun initializeRecognizer() {
+    private fun checkPermissionAndStart() {
 
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            status.text = "Распознавание речи недоступно"
-            return
-        }
-
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this)
-
-        recognizer.setRecognitionListener(object : RecognitionListener {
-
-            override fun onReadyForSpeech(params: Bundle?) {
-                status.text = "Слушаю..."
-            }
-
-            override fun onBeginningOfSpeech() {}
-
-            override fun onRmsChanged(rmsdB: Float) {}
-
-            override fun onBufferReceived(buffer: ByteArray?) {}
-
-            override fun onEndOfSpeech() {
-                status.text = "Обработка команды..."
-            }
-
-            override fun onError(error: Int) {
-                if (listening) restartListening()
-            }
-
-            override fun onResults(results: Bundle?) {
-
-                val matches = results?.getStringArrayList(
-                    SpeechRecognizer.RESULTS_RECOGNITION
-                )
-
-                matches?.firstOrNull()?.let {
-                    processCommand(it.lowercase())
-                }
-
-                if (listening) restartListening()
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {}
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-    }
-
-    private fun startListening() {
-
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
             requestPermissions(
-                arrayOf(Manifest.permission.RECORD_AUDIO), 100
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                100
             )
             return
         }
 
-        if (!::recognizer.isInitialized) {
-            initializeRecognizer()
-        }
-
-        listening = true
-        startButton.text = "ОСТАНОВИТЬ"
-        restartListening()
+        startVoiceService()
     }
 
-    private fun restartListening() {
+    private fun startVoiceService() {
 
-        if (!listening || restarting) return
+        try {
+            val intent = Intent(this, VoiceService::class.java)
 
-        restarting = true
-
-        handler.postDelayed({
-
-            restarting = false
-
-            if (!listening) return@postDelayed
-
-            try {
-                val intent = Intent(
-                    RecognizerIntent.ACTION_RECOGNIZE_SPEECH
-                ).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE,
-                        "ru-RU"
-                    )
-                    putExtra(
-                        RecognizerIntent.EXTRA_PARTIAL_RESULTS,
-                        false
-                    )
-                }
-
-                recognizer.startListening(intent)
-
-            } catch (e: Exception) {
-                status.text = "Ошибка запуска микрофона"
-                listening = false
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
             }
 
-        }, 500)
-    }
+            status.text = "Голосовое управление активно"
 
-    private fun processCommand(command: String) {
-
-        status.text = "Команда: $command"
-
-        when {
-
-            command.contains("стоп") ||
-            command.contains("останови") ||
-            command.contains("dur") -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            }
-
-            command.contains("продолжи") ||
-            command.contains("запусти") ||
-            command.contains("devam") -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            }
-
-            command.contains("громче") ||
-            command.contains("ses aç") -> {
-                audioManager.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_RAISE,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }
-
-            command.contains("тише") ||
-            command.contains("ses kıs") -> {
-                audioManager.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.ADJUST_LOWER,
-                    AudioManager.FLAG_SHOW_UI
-                )
-            }
-
-            command.contains("следующий") ||
-            command.contains("sonraki") -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            }
-
-            command.contains("предыдущий") ||
-            command.contains("önceki") -> {
-                mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            }
-
-            command.contains("выключи") ||
-            command.contains("kapat") -> {
-                stopListening()
-            }
+        } catch (e: Exception) {
+            status.text = "Ошибка запуска: ${e.message}"
         }
     }
 
-    private fun mediaKey(keyCode: Int) {
+    private fun stopVoiceService() {
 
-        val down = KeyEvent(
-            KeyEvent.ACTION_DOWN,
-            keyCode
+        stopService(
+            Intent(this, VoiceService::class.java)
         )
 
-        val up = KeyEvent(
-            KeyEvent.ACTION_UP,
-            keyCode
-        )
-
-        audioManager.dispatchMediaKeyEvent(down)
-        audioManager.dispatchMediaKeyEvent(up)
-    }
-
-    private fun stopListening() {
-
-        listening = false
-        restarting = false
-
-        handler.removeCallbacksAndMessages(null)
-
-        if (::recognizer.isInitialized) {
-            recognizer.cancel()
-        }
-
-        startButton.text = "АКТИВИРОВАТЬ"
         status.text = "Голосовое управление выключено"
     }
 
@@ -306,26 +142,18 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(
-            requestCode, permissions, grantResults
+            requestCode,
+            permissions,
+            grantResults
         )
 
         if (requestCode == 100 &&
             grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-
-            initializeRecognizer()
-            status.text = "Микрофон разрешён"
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        ) {
+            startVoiceService()
+        } else {
+            status.text = "Необходимо разрешение микрофона"
         }
-    }
-
-    override fun onDestroy() {
-        listening = false
-        handler.removeCallbacksAndMessages(null)
-
-        if (::recognizer.isInitialized) {
-            recognizer.destroy()
-        }
-
-        super.onDestroy()
     }
 }
